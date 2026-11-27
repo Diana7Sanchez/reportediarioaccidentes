@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Generador de reportes | SICT</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://unpkg.com/docx@8.5.0/build/index.umd.js"></script>
+<style>
+:root{--guinda:#611232;--oro:#a57f2c;--ink:#263238;--muted:#68747d;--line:#e5e8eb;--bg:#f5f6f8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.5 Arial,sans-serif;color:var(--ink)}
+header{background:var(--guinda);color:#fff;padding:22px max(22px,calc((100% - 1120px)/2))}
+header small{opacity:.8;letter-spacing:.08em}header h1{margin:5px 0;font-size:24px}
+main{max-width:1120px;margin:28px auto;padding:0 18px}.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px;margin-bottom:18px;box-shadow:0 3px 14px #1b263010}
+h2{font-size:18px;margin:0 0 14px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+label{display:block;font-size:13px;font-weight:700;margin-bottom:6px;color:#49545c}
+input,select{width:100%;padding:11px 12px;border:1px solid #cfd5da;border-radius:7px;font:inherit;background:white}
+button{border:0;border-radius:7px;padding:12px 17px;font-weight:700;cursor:pointer}
+.primary{background:var(--guinda);color:#fff}.secondary{background:#f1edf0;color:var(--guinda);border:1px solid #dfd1d8}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}.status{padding:12px 14px;border-radius:8px;background:#f4f5f6;color:#59636b;margin-top:14px}
+.status.ok{background:#eaf5ee;color:#23613a}.status.err{background:#fff0ef;color:#9a2e28}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.metric{background:#fafafa;border:1px solid var(--line);padding:14px;border-radius:9px}.metric b{font-size:25px;display:block;color:var(--guinda)}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}th{background:#f7f4f5;color:var(--guinda)}
+.note{color:var(--muted);font-size:13px}.rubros{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.rubro{border:1px solid var(--line);padding:13px;border-radius:8px}
+@media(max-width:760px){.grid,.cards,.rubros{grid-template-columns:1fr 1fr}}@media(max-width:500px){.grid,.cards,.rubros{grid-template-columns:1fr}}
+</style></head>
+<body>
+<header><small>SECRETARÍA DE INFRAESTRUCTURA, COMUNICACIONES Y TRANSPORTES</small><h1>Generador de reportes de accidentes e incidentes</h1><div>Consulta directa de Supabase · Cortes diarios a las 18:00 h</div></header>
+<main>
+<section class="panel">
+<h2>1. Configuración del corte</h2>
+<div class="grid">
+<div><label for="fechaCorte">Fecha del corte (cierre)</label><input type="date" id="fechaCorte"></div>
+<div><label>Hora de cierre</label><input value="18:00" disabled></div>
+<div><label>Periodo consultado</label><input id="periodo" disabled value="Selecciona una fecha"></div>
+</div>
+<p class="note">El periodo incluye las 24 horas anteriores al corte: desde las 18:00 del día previo (incluidas) hasta antes de las 18:00 del día seleccionado. Se utiliza la hora local de Ciudad de México.</p>
+<div class="actions"><button class="primary" id="consultar">Consultar y preparar reporte</button><button class="secondary" id="limpiar">Limpiar</button></div>
+<div id="mensaje" class="status">Selecciona la fecha de cierre para comenzar.</div>
+</section>
+<section class="panel" id="resultados" hidden>
+<h2>2. Resumen del corte</h2><div class="cards" id="metricas"></div>
+<h2 style="margin-top:22px">Resumen por rubro</h2><div class="rubros" id="rubros"></div>
+<h2 style="margin-top:22px">Detalle de registros carreteros</h2><div style="overflow:auto"><table><thead><tr><th>Fecha / hora</th><th>Carretera</th><th>Ubicación / tramo</th><th>Descripción</th><th>H / F</th><th>Estatus</th><th>Folio</th></tr></thead><tbody id="detalle"></tbody></table></div>
+<div class="actions"><button class="primary" id="descargar">Descargar Word editable</button></div>
+<p class="note">La descarga genera el documento con la información consultada. Los registros originales de Supabase no se modifican.</p>
+</section>
+<section class="panel">
+<h2>3. Alcance de las fuentes</h2>
+<p>Esta primera versión consulta los reportes carreteros de <b>reportes_accidentes</b>. Los rubros de emergencias, aeropuertos, temas mediáticos y afectaciones en infraestructura no se marcarán automáticamente como “sin incidencias”, porque aún no se han conectado sus fuentes. El rubro de bloqueos se clasifica a partir del tipo de hecho y requiere validar las etiquetas utilizadas en la base.</p>
+<p class="note">La conservación de una copia histórica del corte en Supabase se habilitará después de definir y autorizar la tabla de resguardo y sus permisos. Por ahora, la consulta y descarga no guardan una copia permanente.</p>
+</section></main>
+<script>
+const SUPABASE_URL='https://jjuqauxmkwqggvkayzxr.supabase.co';
+const SUPABASE_KEY='sb_publishable_4EZ3TWp81gUYerPR9aNgJg_we2oIqAc';
+const db=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+let rows=[], periodStart=null, periodEnd=null, reportDate='';
+const $=id=>document.getElementById(id);
+const pad=n=>String(n).padStart(2,'0');
+function localIso(d){return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`;}
+function setDefaultDate(){
+ const now=new Date(), cut=new Date(now);cut.setHours(18,0,0,0);if(now<cut)cut.setDate(cut.getDate()-1);
+ $('fechaCorte').value=`${cut.getFullYear()}-${pad(cut.getMonth()+1)}-${pad(cut.getDate())}`;updatePeriod();
+}
+function updatePeriod(){
+ const v=$('fechaCorte').value;if(!v)return;
+ const [y,m,d]=v.split('-').map(Number);periodEnd=new Date(y,m-1,d,18,0,0);periodStart=new Date(y,m-1,d-1,18,0,0);
+ $('periodo').value=`${periodStart.toLocaleString('es-MX')} – ${periodEnd.toLocaleString('es-MX')}`;
+ reportDate=v;
+}
+function msg(t,type=''){ $('mensaje').textContent=t;$('mensaje').className='status '+type; }
+function dateOf(r){
+ if(r.fecha_hora_incidente){const d=new Date(r.fecha_hora_incidente);return isNaN(d)?null:d;}
+ if(r.fecha){const h=(r.hora||'00:00:00').toString().slice(0,8);const d=new Date(`${r.fecha}T${h}`);return isNaN(d)?null:d;}
+ return null;
+}
+function norm(s){return (s||'').toString().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();}
+function isBlock(r){const s=norm([r.tipo_hecho,r.subtipo_hecho,r.causa,r.circunstancia].filter(Boolean).join(' '));return /bloqueo|manifestacion|cierre.*circulacion/.test(s);}
+function valid(r){return !!(r.carretera && r.tipo_hecho && norm(r.subtipo_hecho)!=='seleccione...');}
+function dedupe(data){
+ const seen=new Set(),out=[];
+ for(const r of data){
+  const fol=(r.folio_centro_sict||'').trim(),dict=(r.dictamen_no||'').trim();
+  const key=fol?`f:${fol}`:dict?`d:${dict}`:`id:${r.id}`;
+  if(seen.has(key))continue;seen.add(key);out.push(r);
+ }return out;
+}
+async function fetchAll(){
+ let all=[],from=0,step=1000;
+ while(true){const {data,error}=await db.from('reportes_accidentes').select('*').range(from,from+step-1);
+  if(error)throw error;all=all.concat(data||[]);if(!data||data.length<step)break;from+=step;}
+ return all;
+}
+function fmtDate(d){return d?d.toLocaleString('es-MX',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' h':'N/D';}
+function totals(list){return list.reduce((a,r)=>({h:a.h+(Number(r.heridos)||0),f:a.f+(Number(r.fallecidos)||0)}),{h:0,f:0});}
+function render(){
+ const acc=rows.filter(r=>!isBlock(r)),blocks=rows.filter(isBlock),ta=totals(acc),tb=totals(blocks);
+ $('metricas').innerHTML=[['Total de eventos',rows.length],['Accidentes / incidentes',acc.length],['Bloqueos',blocks.length],['Heridos / fallecidos',`${ta.h+tb.h} / ${ta.f+tb.f}`]].map(x=>`<div class="metric"><span>${x[0]}</span><b>${x[1]}</b></div>`).join('');
+ const rub=[['Accidentes en carreteras',acc.length,ta],['Incidencias por emergencias',null,null],['Bloqueos carreteros',blocks.length,tb],['Aeropuertos',null,null],['Temas mediáticos',null,null],['Afectación en infraestructura',null,null]];
+ $('rubros').innerHTML=rub.map(x=>`<div class="rubro"><b>${x[0]}</b><div style="font-size:22px;color:var(--guinda);font-weight:bold">${x[1]===null?'Fuente pendiente':x[1]+' eventos'}</div><span class="note">${x[2]?`${x[2].h} heridos · ${x[2].f} fallecidos`:'No clasificado automáticamente'}</span></div>`).join('');
+ $('detalle').innerHTML=rows.map(r=>{const dt=dateOf(r),hf=`${Number(r.heridos)||0} / ${Number(r.fallecidos)||0}`,desc=[r.tipo_hecho,r.subtipo_hecho,r.causa].filter(Boolean).join(' · ');
+ return `<tr><td>${fmtDate(dt)}</td><td>${esc(r.carretera)}</td><td>${esc([r.km||r.kilometro,r.tramo,r.municipio,r.estado].filter(Boolean).join(', '))}</td><td>${esc(desc)}</td><td>${hf}</td><td>${esc(r.estatus||'Activo')}</td><td>${esc(r.folio_centro_sict||r.dictamen_no||'N/D')}</td></tr>`}).join('');
+ $('resultados').hidden=false;
+}
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+$('fechaCorte').addEventListener('change',updatePeriod);
+$('consultar').onclick=async()=>{
+ if(!$('fechaCorte').value){msg('Selecciona la fecha del corte.','err');return;}
+ updatePeriod();$('consultar').disabled=true;msg('Consultando Supabase y depurando registros…');
+ try{
+  const all=await fetchAll();
+  rows=dedupe(all.filter(r=>{const d=dateOf(r);return d&&d>=periodStart&&d<periodEnd&&valid(r);}));
+  rows.sort((a,b)=>dateOf(a)-dateOf(b));render();
+  msg(`Consulta terminada. ${rows.length} registros válidos dentro del periodo. Revisa la clasificación antes de descargar.`,'ok');
+ }catch(e){msg('No fue posible consultar Supabase: '+e.message,'err');}
+ finally{$('consultar').disabled=false;}
+};
+$('limpiar').onclick=()=>{$('resultados').hidden=true;rows=[];msg('Selecciona la fecha de cierre para comenzar.');};
+$('descargar').onclick=async()=>{
+ if(!rows.length){msg('No hay registros para generar el documento.','err');return;}
+ const acc=rows.filter(r=>!isBlock(r)),blocks=rows.filter(isBlock),ta=totals(acc),tb=totals(blocks);
+ const fechaLarga=d=>d.toLocaleDateString('es-MX',{day:'numeric',month:'long',year:'numeric'});
+ const hora=d=>d.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit',hour12:false});
+ const safe=v=>esc(v??'');
+ const periodText=`${fechaLarga(periodStart)} (18:00 hrs) al ${fechaLarga(periodEnd)} (18:00 hrs / 6:00 PM)`;
+ const rubros=[
+  {n:1,c:'#a51f4b',bg:'#fbf1f4',t:'Accidentes en carreteras de cuota y libres',d:'Choques, volcaduras, salidas de camino, atropellamientos, incendios vehiculares e incidentes viales en red federal y autopistas.',v:`${acc.length} eventos`,sub:`${ta.h} heridos  |  ${ta.f} fallecidos`},
+  {n:2,c:'#176456',bg:'#eff6f4',t:'Incidencias por emergencias',d:'Deslaves, derrumbes, socavones o cierres de circulación totales derivados de contingencias naturales o infraestructura.',v:'Fuente pendiente',sub:'Fuente no conectada'},
+  {n:3,c:'#b18425',bg:'#faf6ec',t:'Bloqueos en carreteras libres de peaje y cuotas',d:'Cierres o presencia de manifestantes, transportistas u organizaciones sociales.',v:`${blocks.length} eventos`,sub:`${tb.h} heridos  |  ${tb.f} fallecidos`},
+  {n:4,c:'#00483f',bg:'#eff6f4',t:'Aeropuertos',d:'Incidencias operativas, controladores aéreos, cierres de pistas o afectaciones en terminales aeroportuarias.',v:'Fuente pendiente',sub:'Fuente no conectada'},
+  {n:5,c:'#611232',bg:'#f8f1f4',t:'Temas mediáticos',d:'Seguimiento de notas relevantes, cobertura en medios de comunicación o temas de atención pública vinculados al sector.',v:'Fuente pendiente',sub:'Fuente no conectada'},
+  {n:6,c:'#55585b',bg:'#f3f3f3',t:'Afectación en Infraestructura',d:'Daños estructurales, socavaciones o afectaciones físicas relevantes a la infraestructura carretera.',v:'Fuente pendiente',sub:'Fuente no conectada'}
+ ];
+ const rubroHtml=rubros.map((x,i)=>`<tr><td style="padding:0;border:0"><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;table-layout:fixed"><tr><td style="width:31px;background:${x.c};color:#fff;text-align:center;font-weight:bold;font-size:8pt;padding:0 1px;line-height:1;vertical-align:middle;border:0">${x.n}</td><td style="background:#fff;border-top:1px solid #d5d5d5;border-bottom:1px solid #d5d5d5;padding:7px 8px 6px;vertical-align:middle"><div style="font-size:8pt;font-weight:600;color:#202326;margin-bottom:3px">${x.t}</div><div style="color:#555;font-size:7pt;line-height:1.25">${x.d}</div></td><td style="width:142px;background:${x.bg};border:1px solid #d5d5d5;text-align:right;padding:5px 7px;vertical-align:middle"><div style="color:${x.c};font-size:8pt;font-weight:600;margin-bottom:2px;line-height:1.1">${x.v}</div><div style="font-size:6pt;color:#444;line-height:1.15">${x.sub}</div></td></tr></table></td></tr>${i<rubros.length-1?'<tr><td style="height:14pt;line-height:14pt;font-size:1pt;padding:0;border:0;mso-height-rule:exactly">&nbsp;</td></tr>':''}`).join('');
+ const cols=['#','Fecha / Hora','Vía / Carretera','Ubicación / Tramo','Descripción del evento','H / F','Estatus'];
+ const header=`<colgroup><col style="width:5%"><col style="width:14%"><col style="width:14%"><col style="width:17%"><col style="width:25%"><col style="width:10%"><col style="width:15%"></colgroup><tr style="background:#003f38;color:#fff">${cols.map(x=>`<th style="padding:6px 4px;border:1px solid #003f38;color:#fff;font-size:6.7pt;padding:5px 3px">${x}</th>`).join('')}</tr>`;
+ const groups=[{name:'1. ACCIDENTES EN CARRETERAS DE CUOTA Y LIBRES',list:acc,total:ta,color:'#a51f4b'},{name:'3. BLOQUEOS EN CARRETERAS LIBRES DE PEAJE Y CUOTAS',list:blocks,total:tb,color:'#b18425'}];
+ let idx=0;const body=groups.map(g=>{
+  if(!g.list.length)return '';
+  let sectionIdx=0;
+  const band=`<tr><td colspan="7" style="background:${g.color};color:#fff;font-weight:bold;padding:6px 7px;font-size:8pt">${g.name} (${g.list.length} EVENTOS | ${g.total.h} HERIDOS, ${g.total.f} FALLECIDOS)</td></tr>`;
+  return band+g.list.map(r=>{idx++;sectionIdx++;const dt=dateOf(r);const loc=[r.km||r.kilometro,r.tramo,r.municipio,r.estado].filter(Boolean).join(', ');const desc=[r.tipo_hecho,r.subtipo_hecho,r.causa,r.observaciones_servicio].filter(Boolean).join(' · ');return `<tr style="${idx%2===0?'background:#f6f5f4;':''}"><td style="text-align:center">${sectionIdx}</td><td>${safe(fmtDate(dt))}</td><td>${safe(r.carretera)}</td><td>${safe(loc)}</td><td>${safe(desc)}<br><span style="font-size:7pt;color:#666">(${safe(r.folio_centro_sict||r.dictamen_no||'N/D')})</span></td><td style="text-align:center">${Number(r.heridos)||0} / ${Number(r.fallecidos)||0}</td><td style="text-align:center">${safe(r.estatus||'Activo')}</td></tr>`}).join('');
+ }).join('');
+ const html=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+ @page{size:letter;margin:0.55in 0.60in}body{font-family:Arial,sans-serif;color:#202326;font-size:8pt;line-height:1.16;margin:0}table{border-collapse:collapse;width:100%;table-layout:fixed}.top{background:#611232;color:#fff;border-bottom:2px solid #a57f2c;padding:7px 9px 6px}.brand{font-size:7pt;font-weight:bold;color:#e5cf91;letter-spacing:0}.title{font-size:14pt;font-weight:bold;margin-top:3px}.period{background:#f6f3ed;border-bottom:1px solid #aaa;padding:5px 8px;font-size:7pt;line-height:1.25}.section{font-size:8pt;font-weight:bold;color:#003f38;margin:8px 0 6px}.detailtitle{color:#611232;margin-top:13px;margin-bottom:6px}.rubrotable{border-collapse:collapse;border-spacing:0;margin-top:-4px;margin-bottom:3px}.rubrotable>tbody>tr>td{border:0}.rubrotable td{vertical-align:middle}.detail{font-size:6.7pt;line-height:1.12}.detail th{vertical-align:middle;font-weight:600}.detail td{padding:4px 4px;border-bottom:1px solid #dedede;vertical-align:middle;word-wrap:break-word}.foot{font-size:6.5pt;color:#555;margin-top:7px;line-height:1.2}
+ </style></head><body>
+ <table><tr><td class="top"><div class="brand">SECRETARÍA DE INFRAESTRUCTURA, COMUNICACIONES Y TRANSPORTES (SICT)</div><div class="title">Reporte consolidado de Accidentes e Incidentes</div></td></tr><tr><td class="period"><b style="color:#611232">Periodo del corte:</b> ${periodText} &nbsp; | &nbsp; <b>Total del corte: ${rows.length} incidencias</b></td></tr></table>
+ <div class="section">RESUMEN POR RUBRO (CORTE 18:00 HRS)</div><table class="rubrotable">${rubroHtml}</table>
+ <div class="section detailtitle">DETALLE DE INCIDENCIAS (CORTE 18:00 HRS)</div><table class="detail">${header}${body}</table>
+ <div class="foot"><b>Nota metodológica:</b> Corte correspondiente al periodo del ${fechaLarga(periodStart)} (18:00 hrs) al ${fechaLarga(periodEnd)} (18:00 hrs / 6:00 PM), depurado de registros duplicados (CAPUFE-2026-25-11-14, CAPUFE-2026-25-11-23, CAPUFE-2026-25-11-16 y SICT-QRoo-2026.02), registros sin información ('Jujuy', 'Registro SICT-2026-003') y eventos previos a las 18:00 hrs del ${fechaLarga(periodStart)}. H / F = Heridos / Fallecidos.</div>
+ </body></html>`;
+ const blob=new Blob(['\ufeff',html],{type:'application/msword;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Reporte_Accidentes_Incidentes_${reportDate}_1800.doc`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+ msg('Reporte Word editable generado con el formato visual institucional. Se descarga en formato .doc compatible con Microsoft Word.','ok');
+};
+setDefaultDate();
+</script></body></html>
